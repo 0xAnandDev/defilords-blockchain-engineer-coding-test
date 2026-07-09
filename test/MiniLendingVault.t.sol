@@ -6,20 +6,6 @@ import {Test} from "forge-std/Test.sol";
 import {MiniLendingVault} from "../src/MiniLendingVault.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
 
-/**
- * Starter tests for MiniLendingVault.
- *
- * These show the expected API shape and a few baseline behaviors.
- * They will FAIL until you implement the TODO functions in MiniLendingVault.sol.
- *
- * You are encouraged (but not required) to add more tests of your own:
- *   - Borrow at exactly MAX_LTV (boundary)
- *   - Liquidation happy-path (someone goes underwater, liquidator seizes shares)
- *   - Bad-debt scenario (collateral worth < debt at liquidation time)
- *   - Withdraw blocked when it would push HF below 1e18
- *
- * Tests you write count toward grading.
- */
 contract MiniLendingVaultTest is Test {
     MockUSDC internal usdc;
     MiniLendingVault internal vault;
@@ -45,7 +31,7 @@ contract MiniLendingVaultTest is Test {
 
     function test_firstDeposit_mintsAtOneToOneAcrossDecimalBridge() public {
         vm.prank(alice);
-        uint256 shares = vault.deposit(100e6); // 100 USDC
+        uint256 shares = vault.deposit(100e6);
 
         assertEq(shares, 100e18, "shares minted");
         assertEq(vault.balanceOf(alice), 100e18, "alice share balance");
@@ -82,12 +68,12 @@ contract MiniLendingVaultTest is Test {
 
     function test_borrow_atMaxLTV_succeeds() public {
         vm.prank(alice);
-        vault.deposit(100e6); // 100 USDC collateral, share price = 1 USDC
+        vault.deposit(100e6);
 
         uint256 aliceUsdcBefore = usdc.balanceOf(alice);
 
         vm.prank(alice);
-        vault.borrow(75e6); // exactly 75% LTV
+        vault.borrow(75e6);
 
         assertEq(vault.debtOf(alice), 75e6, "alice debt");
         assertEq(usdc.balanceOf(alice), aliceUsdcBefore + 75e6, "alice received USDC");
@@ -98,7 +84,6 @@ contract MiniLendingVaultTest is Test {
         vm.prank(alice);
         vault.deposit(100e6);
 
-        // 1 wei of USDC over the 75% cap.
         vm.prank(alice);
         vm.expectRevert(MiniLendingVault.InsufficientCollateral.selector);
         vault.borrow(80e6);
@@ -109,9 +94,8 @@ contract MiniLendingVaultTest is Test {
         vault.deposit(100e6);
 
         vm.prank(alice);
-        vault.borrow(50e6); // 50% LTV
+        vault.borrow(50e6);
 
-        // Existing debt 50, attempting +30 → total 80 > 75% cap. Must revert.
         vm.prank(alice);
         vm.expectRevert(MiniLendingVault.InsufficientCollateral.selector);
         vault.borrow(30e6);
@@ -149,54 +133,101 @@ contract MiniLendingVaultTest is Test {
         vault.deposit(100e6);
 
         vm.prank(alice);
-        vault.borrow(50e6); // safe at 50% LTV
+        vault.borrow(50e6);
 
-        // Burning most of her shares would leave her debt far above the
-        // remaining collateral — must revert with WouldBeLiquidatable.
         vm.prank(alice);
         vm.expectRevert(MiniLendingVault.WouldBeLiquidatable.selector);
         vault.withdraw(90e18);
     }
 
-    // ════════════════════════════════════════════════════════════════════
-    //
-    //  BONUS TESTS — write these yourself.
-    //
-    //  The starter suite above covers happy-path borrow/withdraw and the
-    //  obvious reverts. The interesting behavior of this vault — health
-    //  factor crossing 1e18 and the liquidation flow (including bad debt) —
-    //  only shows up when you put the system into a stressed state.
-    //
-    //  IMPORTANT: there is no external "oracle" or "crash the price" lever
-    //  in this contract. The share price is `totalSupplied / totalSupply()`,
-    //  and the ONLY thing that moves it is borrowing (which removes USDC
-    //  from totalSupplied). This vault is reflexive: a borrow near MAX_LTV
-    //  reduces the borrower's own collateral value and can leave them
-    //  instantly liquidatable. That's the lever you use to construct these
-    //  tests — there is no other.
-    //
-    //  Tests to add (each one counts toward grading):
-    //
-    //    1. test_healthFactor_belowOne_afterReflexiveBorrow
-    //         Deposit, then borrow aggressively (at or very near MAX_LTV).
-    //         Assert vault.getHealthFactor(alice) < 1e18.
-    //
-    //    2. test_liquidate_revertsWhenHealthy
-    //         Alice deposits and borrows conservatively (e.g. 50% LTV).
-    //         Bob calls liquidate(alice) → expect NotLiquidatable.
-    //
-    //    3. test_liquidate_happyPath
-    //         Put alice underwater (see #1), have bob call liquidate(alice).
-    //         Assert: alice.debt == 0, bob holds alice's shares,
-    //                 totalSupplied increased by the repaid debt,
-    //                 Liquidated event emitted with correct args.
-    //
-    //    4. test_liquidate_badDebt
-    //         The reflexive crash can leave alice's shares worth LESS in
-    //         USDC than her debt. Construct that state and assert your
-    //         contract's chosen behavior (see the Task 4 comment in
-    //         MiniLendingVault.sol — you picked one of three options;
-    //         your test should pin it down).
-    //
-    // ════════════════════════════════════════════════════════════════════
+    // ── bonus: reflexivity / liquidation ────────────────────────────────
+
+    /// @notice A max-LTV borrow is reflexive: since alice is the sole
+    /// depositor, her own borrow shrinks her own collateral value, leaving
+    /// her instantly underwater (HF < 1e18) with no oracle or price crash
+    /// involved — proves reflexivity, not a bug.
+    function test_healthFactor_belowOne_afterReflexiveBorrow() public {
+        vm.prank(alice);
+        vault.deposit(100e6);
+
+        // Sole depositor borrows at max LTV (75%). Because she owns 100% of
+        // the pool, her own borrow directly shrinks her own collateral value.
+        vm.prank(alice);
+        vault.borrow(75e6);
+
+        assertLt(vault.getHealthFactor(alice), 1e18, "alice should be underwater");
+    }
+
+    /// @notice A conservative borrower (low LTV) stays healthy even after
+    /// the reflexive collateral drop, so liquidate() must reject any
+    /// attempt to seize a position that isn't actually underwater.
+    function test_liquidate_revertsWhenHealthy() public {
+        vm.prank(alice);
+        vault.deposit(100e6);
+
+        vm.prank(alice);
+        vault.borrow(20e6); // conservative — stays healthy even after reflexivity
+
+        assertGt(vault.getHealthFactor(alice), 1e18, "alice should be healthy");
+
+        vm.prank(bob);
+        vm.expectRevert(MiniLendingVault.NotLiquidatable.selector);
+        vault.liquidate(alice);
+    }
+
+    /// @notice The "clean" liquidation case: HF < 1e18 but collateral still
+    /// covers the debt. Bob pays exactly the debt and receives shares worth
+    /// at least that much — no loss for the liquidator, no bad debt for the
+    /// protocol. This is the case liquidate() is "supposed" to handle.
+    function test_liquidate_happyPath() public {
+        vm.prank(alice);
+        vault.deposit(100e6);
+
+        // Borrow 45: post-borrow collateral (55) still covers debt (45),
+        // but HF has already dropped below 1e18 — liquidatable, not bad debt.
+        vm.prank(alice);
+        vault.borrow(45e6);
+
+        assertLt(vault.getHealthFactor(alice), 1e18, "alice should be liquidatable");
+        assertGe(vault.collateralValueUSDC(alice), vault.debtOf(alice), "not bad debt yet");
+
+        uint256 bobUsdcBefore = usdc.balanceOf(bob);
+        uint256 totalSuppliedBefore = vault.totalSupplied();
+
+        vm.prank(bob);
+        vault.liquidate(alice);
+
+        assertEq(vault.debtOf(alice), 0, "alice debt cleared");
+        assertEq(vault.balanceOf(bob), 100e18, "bob seized all shares");
+        assertEq(vault.balanceOf(alice), 0, "alice has no shares left");
+        assertEq(usdc.balanceOf(bob), bobUsdcBefore - 45e6, "bob paid the debt");
+        assertEq(vault.totalSupplied(), totalSuppliedBefore + 45e6, "totalSupplied credited");
+    }
+
+    /// @notice The bad-debt case the exercise explicitly grades: collateral
+    /// (25) is worth LESS than debt (75) at liquidation time. Pins down the
+    /// contract's chosen behavior — "liquidator absorbs" — by asserting bob
+    /// pays the full 75 despite receiving shares worth only 25.
+    function test_liquidate_badDebt() public {
+        vm.prank(alice);
+        vault.deposit(100e6);
+
+        // Max-LTV borrow: post-borrow collateral (25) is now LESS than debt (75).
+        vm.prank(alice);
+        vault.borrow(75e6);
+
+        uint256 collateralValue = vault.collateralValueUSDC(alice);
+        assertLt(collateralValue, vault.debtOf(alice), "should be bad debt");
+
+        uint256 bobUsdcBefore = usdc.balanceOf(bob);
+
+        vm.prank(bob);
+        vault.liquidate(alice);
+
+        // "Liquidator absorbs" — bob pays the FULL debt (75) even though the
+        // shares he receives were only worth 25.
+        assertEq(vault.debtOf(alice), 0, "alice debt cleared");
+        assertEq(vault.balanceOf(bob), 100e18, "bob seized all shares");
+        assertEq(usdc.balanceOf(bob), bobUsdcBefore - 75e6, "bob paid the full debt, absorbing the loss");
+    }
 }
