@@ -6,6 +6,14 @@ It's a single file. There's a Foundry harness provided if you want it, but you c
 
 ---
 
+## Submission — Anand Doddi
+
+- **Screen recording:** https://drive.google.com/file/d/1e8GVb3GM-dO-Rq8x8ZE4ZG8NbGG6n0YI/view?usp=sharing
+- **Implementation:** [`src/MiniLendingVault.sol`](src/MiniLendingVault.sol)
+- **Tests:** [`test/MiniLendingVault.t.sol`](test/MiniLendingVault.t.sol)
+
+---
+
 ## What we expect
 
 - **Time:** 90 minutes from "start" to submission. Stop the recording when the time is up, regardless of completion.
